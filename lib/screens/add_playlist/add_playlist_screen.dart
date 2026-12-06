@@ -146,6 +146,25 @@ class _AddPlaylistScreenState extends ConsumerState<AddPlaylistScreen> {
       return KeyEventResult.ignored;
     };
 
+    // ── Show / hide password (eye) ─────────────────────────────────────────
+    // OK on the remote toggles it (it used to open the keyboard instead).
+    _passwordVisibilityFocus.onKeyEvent = (_, event) {
+      if (event is! KeyDownEvent) return KeyEventResult.ignored;
+      final k = event.logicalKey;
+      if (k == LogicalKeyboardKey.select ||
+          k == LogicalKeyboardKey.enter ||
+          k == LogicalKeyboardKey.numpadEnter ||
+          k == LogicalKeyboardKey.gameButtonA) {
+        setState(() => _showPassword = !_showPassword);
+        return KeyEventResult.handled;
+      }
+      if (k == LogicalKeyboardKey.arrowLeft) {
+        _passwordFocus.requestFocus();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    };
+
     // ── M3U URL field ──────────────────────────────────────────────────────
     _m3uUrlFocus.onKeyEvent = (_, event) {
       if (event is! KeyDownEvent) return KeyEventResult.ignored;

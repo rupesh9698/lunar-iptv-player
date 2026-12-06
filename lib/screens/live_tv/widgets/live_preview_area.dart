@@ -64,6 +64,7 @@ class _LiveInlinePlayerState extends ConsumerState<LiveInlinePlayer> {
   // was removed.
   static const bool _videoFill = false;
   bool _showChannelGuide = false;
+  Timer? _guideAfterZoom;
 
   /// Android TV: lean, remote-first full-screen UI (see _onMaxKey).
   static bool get _tv => PlatformUtils.isTV;
@@ -127,13 +128,18 @@ class _LiveInlinePlayerState extends ConsumerState<LiveInlinePlayer> {
       PlatformUtils.setDesktopFullScreen(widget.isMaximized);
       if (widget.isMaximized) {
         // Full screen opens with the TV Guide visible (it closes itself
-        // after 5 s); the guide takes focus itself.
+        // after 5 s); the guide takes focus itself. It slides in once the
+        // zoom to full screen has finished: building its channel strip
+        // during the zoom made the zoom stutter on TV boxes.
         _hideTimer?.cancel();
-        setState(() {
-          _ctrlVisible = true;
-          _showChannelGuide = true;
+        setState(() => _ctrlVisible = true);
+        _guideAfterZoom?.cancel();
+        _guideAfterZoom = Timer(const Duration(milliseconds: 320), () {
+          if (!mounted || !widget.isMaximized || _locked) return;
+          setState(() => _showChannelGuide = true);
         });
       } else {
+        _guideAfterZoom?.cancel();
         _clearLockSoon();
         setState(() {
           _ctrlVisible = true;
@@ -153,6 +159,7 @@ class _LiveInlinePlayerState extends ConsumerState<LiveInlinePlayer> {
   void dispose() {
     widget.playPauseFocusNode?.removeListener(_onMiniPlayFocus);
     _hideTimer?.cancel();
+    _guideAfterZoom?.cancel();
     _channelSwitchTimer?.cancel();
     _volOverlayTimer?.cancel();
     _maxRootFocus.dispose();
@@ -1524,7 +1531,9 @@ class _ChannelSwitchOverlay extends StatelessWidget {
                 ClipRRect(
                   borderRadius: BorderRadius.circular(8),
                   child: CachedNetworkImage(
-                    imageUrl: StreamProxyService.resolveImage(channel.streamIcon!),
+                    imageUrl: StreamProxyService.resolveImage(
+                      channel.streamIcon!,
+                    ),
                     imageRenderMethodForWeb: StreamProxyService.imageMethod,
                     cacheManager: AppCacheManager.instance,
                     width: 80,

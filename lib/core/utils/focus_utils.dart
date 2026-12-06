@@ -1041,6 +1041,9 @@ class _TvTypeOnOkState extends State<TvTypeOnOk> {
       skipTraversal: true,
       onKeyEvent: (node, event) {
         if (!readOnly || event is! KeyDownEvent) return KeyEventResult.ignored;
+        // Only for the field itself: OK on a button inside it (e.g. the
+        // password's show/hide eye) belongs to that button.
+        if (!widget.focusNode.hasPrimaryFocus) return KeyEventResult.ignored;
         final k = event.logicalKey;
         if (k == LogicalKeyboardKey.select ||
             k == LogicalKeyboardKey.enter ||

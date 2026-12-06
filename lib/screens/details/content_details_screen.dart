@@ -351,6 +351,9 @@ class _MovieDetailsScreenState extends ConsumerState<MovieDetailsScreen>
     }
     BehaviorService.instance.startWatchTimer(movie.streamId);
     ref.read(recentlyViewedVodProvider.notifier).add(movie.streamId);
+    if (start > 0) {
+      start = BehaviorService.instance.latestResume(movie.streamId, start);
+    }
     push({
       'title': movie.name,
       'url': service.getVodUrl(movie.streamId, _ext(info)),
@@ -572,6 +575,7 @@ class _SeriesDetailsScreenState extends ConsumerState<SeriesDetailsScreen>
     }
     final name = info.series.name.isNotEmpty ? info.series.name : series.name;
     final title = _episodeTitle(ep);
+    if (start > 0) start = BehaviorService.instance.latestResume(ep.id, start);
     push({
       'title':
           '$name · S${ep.season}E${ep.episodeNum.padLeft(2, '0')}'

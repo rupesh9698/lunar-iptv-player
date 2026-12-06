@@ -118,6 +118,15 @@ class BehaviorService {
     await _prunePositions();
   }
 
+  /// The latest saved resume second for [id], or [fallback] when none is
+  /// saved. Read when Resume is pressed, not when the screen was built:
+  /// coming straight back from the player, the screen can still hold the
+  /// previous value for a moment.
+  double latestResume(String id, double fallback) {
+    final p = (getPosition(id)?['position'] as num?)?.toDouble();
+    return (p != null && p > 0) ? p : fallback;
+  }
+
   /// Saved resume point for [id] (position, duration, progress, url, …),
   /// or null when there is none.
   Map<String, dynamic>? getPosition(String id) {

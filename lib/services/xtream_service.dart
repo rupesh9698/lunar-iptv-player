@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:lunar_iptv_player/services/stream_proxy_service.dart';
 import '../models/xtream_models.dart';
 import '../core/constants/app_constants.dart';
+import '../core/utils/fuzzy_search.dart';
 
 class XtreamService {
   final Playlist playlist;
@@ -204,16 +205,17 @@ class XtreamService {
       getSeries(),
     ]);
 
-    final live = (futures[0] as List<LiveStream>)
-        .where((e) => e.name.toLowerCase().contains(q))
+    final fq = FuzzyQuery(q);
+    final live = fq
+        .filter(futures[0] as List<LiveStream>, (e) => e.name)
         .take(20)
         .toList();
-    final vod = (futures[1] as List<VodStream>)
-        .where((e) => e.name.toLowerCase().contains(q))
+    final vod = fq
+        .filter(futures[1] as List<VodStream>, (e) => e.name)
         .take(20)
         .toList();
-    final series = (futures[2] as List<Series>)
-        .where((e) => e.name.toLowerCase().contains(q))
+    final series = fq
+        .filter(futures[2] as List<Series>, (e) => e.name)
         .take(20)
         .toList();
 

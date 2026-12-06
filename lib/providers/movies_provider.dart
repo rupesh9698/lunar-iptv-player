@@ -6,6 +6,7 @@ import '../core/constants/app_constants.dart';
 import '../models/xtream_models.dart';
 import '../providers/app_providers.dart';
 import '../services/storage_service.dart';
+import '../core/utils/fuzzy_search.dart';
 
 // Top-level — required by compute()
 class _VodSortMsg {
@@ -57,20 +58,30 @@ List<VodStream> _vodSortIsolate(_VodSortMsg msg) {
       if (msg.query.isEmpty) {
         filtered = List.from(msg.streams);
       } else {
-        final scored =
-            msg.streams
-                .where((s) => s.name.toLowerCase().contains(msg.query))
-                .map((s) => (stream: s, score: msg.scores[s.streamId] ?? 0.5))
-                .toList()
-              ..sort((a, b) => b.score.compareTo(a.score));
-        return scored.map((e) => e.stream).toList();
+        // Exact matches first (ranked by what you open most, as before),
+        // then close spellings for typos.
+        final fq = FuzzyQuery(msg.query);
+        final exact = <({VodStream stream, double score})>[];
+        final close = <({VodStream stream, double score})>[];
+        for (final s in msg.streams) {
+          final m = fq.score(s.name);
+          if (m >= 3) {
+            exact.add((stream: s, score: msg.scores[s.streamId] ?? 0.5));
+          } else if (m > 0) {
+            close.add((stream: s, score: m));
+          }
+        }
+        exact.sort((a, b) => b.score.compareTo(a.score));
+        close.sort((a, b) => b.score.compareTo(a.score));
+        return [
+          for (final e in exact) e.stream,
+          for (final e in close) e.stream,
+        ];
       }
   }
 
   if (filter != VodFilter.all && msg.query.isNotEmpty) {
-    filtered = filtered
-        .where((s) => s.name.toLowerCase().contains(msg.query))
-        .toList();
+    filtered = FuzzyQuery(msg.query).filter(filtered, (s) => s.name);
   }
 
   if (filter == VodFilter.all || filter == VodFilter.favorites) {
@@ -162,15 +173,15 @@ final sortedVodStreamsProvider = FutureProvider<List<VodStream>>((ref) async {
   // web). No item cap any more — the whole library stays searchable.
   return compute(
     _vodSortIsolate,
-      _VodSortMsg(
-        streams: allStreams,
-        filterIndex: filter.index,
-        sortIndex: sort.index,
-        query: query,
-        favIds: favIds,
-        recentIds: recentIds,
-        scores: scores,
-      ),
+    _VodSortMsg(
+      streams: allStreams,
+      filterIndex: filter.index,
+      sortIndex: sort.index,
+      query: query,
+      favIds: favIds,
+      recentIds: recentIds,
+      scores: scores,
+    ),
   );
 });
 

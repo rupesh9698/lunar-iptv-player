@@ -10,6 +10,7 @@ import '../core/theme/app_theme.dart';
 import '../core/utils/focus_utils.dart';
 import '../providers/behavior_providers.dart';
 import '../services/stream_proxy_service.dart';
+import '../services/behavior_service.dart';
 
 /// Horizontal "Continue Watching" row shown on the home screen.
 /// Fully keyboard / TV-remote / touch / cursor navigable.
@@ -397,7 +398,12 @@ class _ContinueCardState extends State<_ContinueCard> {
     final title    = widget.item['title'] as String? ?? '';
     final imageUrl = widget.item['imageUrl'] as String?;
     final type     = widget.item['type'] as String? ?? 'movie';
-    final position = (widget.item['position'] as num?)?.toDouble() ?? 0.0;
+    // The latest saved spot: coming straight back from the player, the row
+    // can still hold the previous value for a moment.
+    final position = BehaviorService.instance.latestResume(
+      id,
+      (widget.item['position'] as num?)?.toDouble() ?? 0.0,
+    );
 
     if (url.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(

@@ -147,7 +147,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final target = _resumeAt;
     if (target == null || _playerDisposed) return;
     if (_dur <= Duration.zero || !_playing || _buffering) return;
-    final t = target < _dur ? target : _dur - const Duration(seconds: 10);
+    // While a file is still loading some servers report only the part
+    // that's buffered as its length. Never shorten the resume point to
+    // that: wait until the real length is known (saved points are never
+    // near the end; those are removed from Continue Watching).
+    if (target >= _dur) return;
+    final t = target;
     if ((pos - t).abs() <= const Duration(seconds: 8)) {
       _resumeAt = null; // landed
       return;
@@ -372,6 +377,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _reconnectAttempt = 0;
       _isReconnecting = false;
     });
+    // Movies and episodes carry on from where they stopped, not from 0:00
+    // (the next save would otherwise overwrite the Continue Watching spot).
+    if (!_isLive) {
+      final at = _resumeAt ?? (_pos > const Duration(seconds: 3) ? _pos : null);
+      if (at != null) {
+        _resumeAt = at;
+        _resumeTries = 0;
+        _lastResumeTry = null;
+      }
+      _player.open(Media(_streamUrl, start: at));
+      return;
+    }
     _player.open(Media(_streamUrl));
   }
 

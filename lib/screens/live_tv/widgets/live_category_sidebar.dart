@@ -12,6 +12,7 @@ import '../../../providers/app_providers.dart';
 import '../../../providers/live_tv_provider.dart';
 import '../../../services/storage_service.dart';
 import '../../../services/behavior_service.dart';
+import '../../../core/utils/fuzzy_search.dart';
 
 class LiveCategorySidebar extends ConsumerStatefulWidget {
   final double width;
@@ -208,16 +209,15 @@ class _LiveCategorySidebarState extends ConsumerState<LiveCategorySidebar> {
             Expanded(
               child: categoriesAsync.when(
                 data: (cats) {
-                  final filtered = cats.where((c) {
-                    if (hiddenCats.contains(c.categoryId)) return false;
-                    if (_query.isNotEmpty &&
-                        !c.categoryName.toLowerCase().contains(
-                          _query.toLowerCase(),
-                        )) {
-                      return false;
-                    }
-                    return true;
-                  }).toList();
+                  final visible = cats
+                      .where((c) => !hiddenCats.contains(c.categoryId))
+                      .toList();
+                  // Exact matches first, then close spellings (typos).
+                  final filtered = _query.isEmpty
+                      ? visible
+                      : FuzzyQuery(
+                          _query,
+                        ).filter(visible, (c) => c.categoryName);
 
                   // Build index map for reliable scroll positioning
                   _catIndexMap.clear();

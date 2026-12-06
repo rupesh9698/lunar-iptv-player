@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:intl/intl.dart';
 import 'package:lunar_iptv_player/providers/behavior_providers.dart';
 import 'package:lunar_iptv_player/services/behavior_service.dart';
 import 'package:lunar_iptv_player/services/storage_service.dart';
@@ -20,6 +19,8 @@ import '../../services/cache_service.dart';
 import '../../widgets/poster_focus_frame.dart';
 import '../../widgets/app_network_image.dart';
 import '../details/content_details_screen.dart';
+import '../sync/sync_view.dart';
+import '../../core/utils/fuzzy_search.dart';
 
 class SeriesScreen extends ConsumerStatefulWidget {
   const SeriesScreen({super.key});
@@ -35,6 +36,18 @@ class _SeriesScreenState extends ConsumerState<SeriesScreen> {
 
   bool _isRefreshing = false;
   bool _hasCache = false;
+
+  // Refresh progress, in the Sync screen's style.
+  final SyncStep _syncStep = SyncStep.series();
+  bool _syncFinished = false;
+
+  void _syncSet(SyncStatus status, [String? subtitle]) {
+    if (!mounted) return;
+    setState(() {
+      _syncStep.status = status;
+      _syncStep.subtitle = subtitle;
+    });
+  }
 
   @override
   void initState() {
@@ -62,8 +75,13 @@ class _SeriesScreenState extends ConsumerState<SeriesScreen> {
       return;
     }
     bool success = false;
+    int count = 0;
+    _syncSet(SyncStatus.loading);
     for (int i = 0; i < 3 && !success; i++) {
-      if (i > 0) await Future.delayed(const Duration(seconds: 5));
+      if (i > 0) {
+        _syncSet(SyncStatus.loading, 'Retrying, $i of 2');
+        await Future.delayed(const Duration(seconds: 5));
+      }
       try {
         final cats = await service.getSeriesCategories().timeout(
           const Duration(seconds: 30),
@@ -71,6 +89,7 @@ class _SeriesScreenState extends ConsumerState<SeriesScreen> {
         final series = await service.getSeries().timeout(
           const Duration(seconds: 90),
         );
+        count = series.length;
         await CacheService.instance.saveSeriesCategories(cats);
         await CacheService.instance.saveSeriesList(series);
         ref.invalidate(seriesCategoriesProvider);
@@ -82,6 +101,14 @@ class _SeriesScreenState extends ConsumerState<SeriesScreen> {
     if (!success && !_hasCache) {
       context.go('/home');
     } else {
+      if (success) {
+        _syncSet(SyncStatus.done, '${syncCount(count)} series');
+      } else {
+        _syncSet(SyncStatus.failed, 'Showing your saved library');
+      }
+      setState(() => _syncFinished = true);
+      await Future.delayed(const Duration(milliseconds: 600));
+      if (!mounted) return;
       setState(() => _isRefreshing = false);
     }
   }
@@ -89,12 +116,13 @@ class _SeriesScreenState extends ConsumerState<SeriesScreen> {
   @override
   Widget build(BuildContext context) {
     if (_isRefreshing) {
-      return _SeriesScanScreen(
-        hasOldCache: _hasCache,
-        lastUpdate: CacheService.instance.lastUpdatedSeries(),
-        statusText: _hasCache
-            ? 'Refreshing Series library...'
-            : 'Fetching Series for the first time...',
+      return SyncProgressView(
+        items: [_syncStep],
+        active: _syncFinished ? -1 : 0,
+        finished: _syncFinished,
+        hasAnyFailure: _syncStep.status == SyncStatus.failed,
+        title: _hasCache ? 'Updating Series' : 'Getting Series ready',
+        doneSubtitle: 'Opening Series',
       );
     }
 
@@ -515,12 +543,8 @@ class _SeriesCategorySidebarState
                 data: (cats) {
                   final filtered = _query.isEmpty
                       ? cats
-                      : cats
-                            .where(
-                              (c) =>
-                                  c.categoryName.toLowerCase().contains(_query),
-                            )
-                            .toList();
+                      // Exact matches first, then close spellings (typos).
+                      : FuzzyQuery(_query).filter(cats, (c) => c.categoryName);
 
                   return ListView(
                     controller: _scrollCtrl,
@@ -1154,270 +1178,6 @@ class _ResizableDividerState extends State<_ResizableDivider> {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // SERIES SCAN SCREEN
-// ─────────────────────────────────────────────────────────────────────────────
-class _SeriesScanScreen extends StatefulWidget {
-  final bool hasOldCache;
-  final DateTime? lastUpdate;
-  final String statusText;
-
-  const _SeriesScanScreen({
-    required this.hasOldCache,
-    required this.statusText,
-    this.lastUpdate,
-  });
-
-  @override
-  State<_SeriesScanScreen> createState() => _SeriesScanScreenState();
-}
-
-class _SeriesScanScreenState extends State<_SeriesScanScreen> {
-  DateTime _now = DateTime.now();
-  late final Timer _timer;
-
-  @override
-  void initState() {
-    super.initState();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() => _now = DateTime.now());
-    });
-  }
-
-  @override
-  void dispose() {
-    _timer.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final subtitle = widget.hasOldCache && widget.lastUpdate != null
-        ? 'Last update: ${_ago(widget.lastUpdate!)}'
-        : null;
-
-    return Scaffold(
-      backgroundColor: AppTheme.background,
-      body: SafeArea(
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 20),
-              child: Row(
-                children: [
-                  Row(
-                    children: [
-                      SizedBox(
-                        width: 40,
-                        height: 40,
-                        child: Image.asset(
-                          'assets/images/logo.png',
-                          fit: BoxFit.contain,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      const Text(
-                        'Lunar IPTV Player',
-                        style: TextStyle(
-                          color: AppTheme.textPrimary,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 1.5,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const Spacer(),
-                  const Text(
-                    'Fetching Data',
-                    style: TextStyle(
-                      color: AppTheme.textPrimary,
-                      fontSize: 20,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const Spacer(),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Text(
-                        DateFormat('hh:mm a').format(_now),
-                        style: const TextStyle(
-                          color: AppTheme.textPrimary,
-                          fontSize: 26,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      Text(
-                        DateFormat('EEE\ndd MMM').format(_now),
-                        style: const TextStyle(
-                          color: AppTheme.textSecondary,
-                          fontSize: 12,
-                        ),
-                        textAlign: TextAlign.right,
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: Center(
-                child: _SeriesScanCard(isLoading: true, subtitle: subtitle),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(32, 0, 32, 28),
-              child: Text(
-                widget.statusText,
-                style: const TextStyle(
-                  color: AppTheme.textSecondary,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500,
-                ),
-                textAlign: TextAlign.center,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  static String _ago(DateTime dt) {
-    final d = DateTime.now().difference(dt);
-    if (d.inMinutes < 60) return '${d.inMinutes}m ago';
-    if (d.inHours < 24) return '${d.inHours}h ago';
-    return '${d.inDays}d ago';
-  }
-}
-
-class _SeriesScanCard extends StatelessWidget {
-  final bool isLoading;
-  final String? subtitle;
-  const _SeriesScanCard({this.isLoading = false, this.subtitle});
-
-  @override
-  Widget build(BuildContext context) {
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 280, minWidth: 160),
-      child: AspectRatio(
-        aspectRatio: 0.78,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 300),
-          decoration: BoxDecoration(
-            color: isLoading
-                ? AppTheme.surface
-                : AppTheme.surface.withValues(alpha: 0.5),
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(
-              color: isLoading
-                  ? AppTheme.primary.withValues(alpha: 0.3)
-                  : AppTheme.divider,
-              width: isLoading ? 1.5 : 1,
-            ),
-            boxShadow: isLoading
-                ? [
-                    BoxShadow(
-                      color: AppTheme.primary.withValues(alpha: 0.08),
-                      blurRadius: 24,
-                      spreadRadius: 2,
-                    ),
-                  ]
-                : null,
-          ),
-          child: LayoutBuilder(
-            builder: (_, constraints) {
-              final ringSize = (constraints.maxWidth * 0.48).clamp(60.0, 110.0);
-              final iconSize = (ringSize * 0.42).clamp(24.0, 46.0);
-              final spinSize = ringSize + 14;
-              return Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const Spacer(),
-                  SizedBox(
-                    width: spinSize,
-                    height: spinSize,
-                    child: Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        Container(
-                          width: ringSize,
-                          height: ringSize,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: AppTheme.surfaceVariant,
-                            border: Border.all(
-                              color: AppTheme.divider,
-                              width: 2,
-                            ),
-                          ),
-                          child: Icon(
-                            Icons.theaters_outlined,
-                            size: iconSize,
-                            color: isLoading
-                                ? AppTheme.textPrimary
-                                : AppTheme.textMuted,
-                          ),
-                        ),
-                        if (isLoading)
-                          SizedBox(
-                            width: spinSize,
-                            height: spinSize,
-                            child: const CircularProgressIndicator(
-                              strokeWidth: 3.5,
-                              strokeCap: StrokeCap.round,
-                              valueColor: AlwaysStoppedAnimation<Color>(
-                                AppTheme.primary,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                  const Spacer(),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    child: Text(
-                      'Series',
-                      textAlign: TextAlign.center,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: isLoading
-                            ? AppTheme.textPrimary
-                            : AppTheme.textMuted,
-                        fontSize: 14,
-                        fontWeight: isLoading
-                            ? FontWeight.w700
-                            : FontWeight.w400,
-                      ),
-                    ),
-                  ),
-                  if (subtitle != null) ...[
-                    const SizedBox(height: 4),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      child: Text(
-                        subtitle!,
-                        textAlign: TextAlign.center,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: AppTheme.textMuted,
-                          fontSize: 11,
-                        ),
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 16),
-                ],
-              );
-            },
-          ),
-        ),
-      ),
-    );
-  }
-}
 
 /// Moves remote focus from the sidebar into the poster grid (as Right does).
 void _enterGrid() {

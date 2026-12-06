@@ -1,10 +1,10 @@
 import 'dart:async';
+import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:intl/intl.dart';
 
 import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
@@ -21,6 +21,7 @@ import '../player/widgets/player_lock_overlay.dart';
 import 'widgets/epg_timeline.dart';
 import 'widgets/live_category_sidebar.dart';
 import 'widgets/live_preview_area.dart';
+import '../sync/sync_view.dart';
 
 class LiveTVScreen extends ConsumerStatefulWidget {
   const LiveTVScreen({super.key});
@@ -37,6 +38,45 @@ class _LiveTVScreenState extends ConsumerState<LiveTVScreen> {
   // ── Refresh state ── set synchronously in initState (before first build)
   bool _isRefreshing = false;
   bool _hasCache = false; // true if ANY cached streams exist
+
+  // ── Refresh progress (same look as the Sync screen) ──
+  final SyncStep _syncChannels = SyncStep.channels();
+  final SyncStep _syncGuide = SyncStep.guide();
+  int _syncActive = -1;
+  bool _syncFinished = false;
+  bool _syncFailed = false;
+
+  void _syncSet(SyncStep step, SyncStatus status, [String? subtitle]) {
+    if (!mounted) return;
+    setState(() {
+      step.status = status;
+      step.subtitle = subtitle;
+      if (status == SyncStatus.loading) {
+        _syncActive = step == _syncChannels ? 0 : 1;
+      }
+      if (status == SyncStatus.failed) _syncFailed = true;
+    });
+  }
+
+  /// After the channels: the Guide card, then a moment of "All set".
+  Future<void> _syncGuideAndFinish() async {
+    _syncSet(_syncGuide, SyncStatus.loading);
+    try {
+      final r = await ref
+          .read(epgCacheProvider.notifier)
+          .syncExternalGuide(wait: const Duration(seconds: 30));
+      _syncSet(_syncGuide, SyncStatus.done, guideSyncSubtitle(r));
+    } catch (_) {
+      // The provider's own guide still works.
+      _syncSet(_syncGuide, SyncStatus.done, "Using your provider's guide");
+    }
+    if (!mounted) return;
+    setState(() {
+      _syncFinished = true;
+      _syncActive = -1;
+    });
+    await Future.delayed(const Duration(milliseconds: 600));
+  }
 
   String _channelInputStr = '';
   bool _hasRestored = false;
@@ -269,6 +309,14 @@ class _LiveTVScreenState extends ConsumerState<LiveTVScreen> {
     );
   }
 
+  void _syncDoneOrSaved(bool success, int count) {
+    if (success) {
+      _syncSet(_syncChannels, SyncStatus.done, '${syncCount(count)} channels');
+    } else {
+      _syncSet(_syncChannels, SyncStatus.failed, 'Showing saved channels');
+    }
+  }
+
   // ── Refresh with retry ────────────────────────────────────────────────
   Future<void> _doRefresh() async {
     final playlist = ref.read(activePlaylistProvider);
@@ -285,12 +333,18 @@ class _LiveTVScreenState extends ConsumerState<LiveTVScreen> {
       }
 
       bool success = false;
+      int count = 0;
+      _syncSet(_syncChannels, SyncStatus.loading);
       for (int i = 0; i < 3 && !success; i++) {
-        if (i > 0) await Future.delayed(const Duration(seconds: 3));
+        if (i > 0) {
+          _syncSet(_syncChannels, SyncStatus.loading, 'Retrying, $i of 2');
+          await Future.delayed(const Duration(seconds: 3));
+        }
         try {
           final (cats, streams) = await M3uService.fetchAndParse(
             url,
           ).timeout(const Duration(seconds: 90));
+          count = streams.length;
           await CacheService.instance.saveLiveCategories(cats);
           await CacheService.instance.saveLiveStreams(streams);
           await CacheService.instance.saveContentFlags(
@@ -308,6 +362,9 @@ class _LiveTVScreenState extends ConsumerState<LiveTVScreen> {
       if (!success && !_hasCache) {
         context.go('/home');
       } else {
+        _syncDoneOrSaved(success, count);
+        await _syncGuideAndFinish();
+        if (!mounted) return;
         setState(() {
           _isRefreshing = false;
           if (success) _hasCache = true;
@@ -333,8 +390,17 @@ class _LiveTVScreenState extends ConsumerState<LiveTVScreen> {
     const maxTries = 3;
     const retryWait = Duration(seconds: 5);
 
+    int count = 0;
+    _syncSet(_syncChannels, SyncStatus.loading);
     for (int attempt = 0; attempt < maxTries && !success; attempt++) {
-      if (attempt > 0) await Future.delayed(retryWait);
+      if (attempt > 0) {
+        _syncSet(
+          _syncChannels,
+          SyncStatus.loading,
+          'Retrying, $attempt of ${maxTries - 1}',
+        );
+        await Future.delayed(retryWait);
+      }
       try {
         final cats = await service.getLiveCategories().timeout(
           const Duration(seconds: 30),
@@ -342,6 +408,7 @@ class _LiveTVScreenState extends ConsumerState<LiveTVScreen> {
         final channels = await service.getLiveStreams().timeout(
           const Duration(seconds: 60),
         );
+        count = channels.length;
 
         await CacheService.instance.saveLiveCategories(cats);
         await CacheService.instance.saveLiveStreams(channels);
@@ -363,6 +430,9 @@ class _LiveTVScreenState extends ConsumerState<LiveTVScreen> {
       context.go('/home');
     } else {
       // Success, or failed but has old cache to fall back on
+      _syncDoneOrSaved(success, count);
+      await _syncGuideAndFinish();
+      if (!mounted) return;
       setState(() => _isRefreshing = false);
       (_hasRestored ? Future<void>.value() : _restoreFromLastWatched())
           .whenComplete(_focusInitial);
@@ -808,7 +878,14 @@ class _LiveTVScreenState extends ConsumerState<LiveTVScreen> {
     final userPreviewH = ref.watch(previewAreaHeightProvider);
 
     if (_isRefreshing) {
-      return _LiveScanScreen(hasOldCache: _hasCache);
+      return SyncProgressView(
+        items: [_syncChannels, _syncGuide],
+        active: _syncActive,
+        finished: _syncFinished,
+        hasAnyFailure: _syncFailed,
+        title: _hasCache ? 'Updating Live TV' : 'Getting Live TV ready',
+        doneSubtitle: 'Opening Live TV',
+      );
     }
 
     return Focus(
@@ -866,16 +943,13 @@ class _LiveTVScreenState extends ConsumerState<LiveTVScreen> {
               _effectiveSidebarW = sidebarW;
               _effectivePreviewH = previewH;
 
-              final playerLeft = isMaximized ? 0.0 : sidebarW + dividerW;
-              final playerTop = isMaximized ? 0.0 : topBarH;
-              final playerW = isMaximized
-                  ? constraints.maxWidth
-                  : constraints.maxWidth - sidebarW - dividerW;
-              final playerH = isMaximized
-                  ? constraints.maxHeight
-                  : epgVisible
-                  ? previewH
-                  : constraints.maxHeight - topBarH;
+              // The inline player's box when not maximized.
+              final miniRect = Rect.fromLTWH(
+                sidebarW + dividerW,
+                topBarH,
+                constraints.maxWidth - sidebarW - dividerW,
+                epgVisible ? previewH : constraints.maxHeight - topBarH,
+              );
 
               return Stack(
                 children: [
@@ -886,13 +960,10 @@ class _LiveTVScreenState extends ConsumerState<LiveTVScreen> {
                   // Stays at the SAME position in the widget tree always
                   // → video never reloads during maximize/minimize.
                   if (!_epgFullscreen || isMaximized)
-                    AnimatedPositioned(
-                      duration: const Duration(milliseconds: 320),
-                      curve: Curves.easeInOutCubic,
-                      left: playerLeft,
-                      top: playerTop,
-                      width: playerW,
-                      height: playerH,
+                    _PlayerFrame(
+                      maximized: isMaximized,
+                      miniRect: miniRect,
+                      fullSize: constraints.biggest,
                       // ── WRAPPED: gives preview area its own focus scope ──────────
                       child: FocusScope(
                         node: _previewPanelFocus,
@@ -1055,295 +1126,6 @@ class _LiveTVScreenState extends ConsumerState<LiveTVScreen> {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // LIVE SCAN SCREEN — matches Image 2 style, single card with spinner
-// ─────────────────────────────────────────────────────────────────────────────
-class _LiveScanScreen extends StatefulWidget {
-  final bool hasOldCache;
-  const _LiveScanScreen({this.hasOldCache = false});
-
-  @override
-  State<_LiveScanScreen> createState() => _LiveScanScreenState();
-}
-
-class _LiveScanScreenState extends State<_LiveScanScreen> {
-  DateTime _now = DateTime.now();
-  Timer? _clockTimer;
-
-  @override
-  void initState() {
-    super.initState();
-    _clockTimer = Timer.periodic(
-      const Duration(seconds: 1),
-      (_) => setState(() => _now = DateTime.now()),
-    );
-  }
-
-  @override
-  void dispose() {
-    _clockTimer?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final lastUpdate = CacheService.instance.lastUpdatedLive();
-    final subtitle = widget.hasOldCache && lastUpdate != null
-        ? 'Last update: ${_ago(lastUpdate)}'
-        : null;
-
-    return Scaffold(
-      backgroundColor: AppTheme.background,
-      body: SafeArea(
-        child: Column(
-          children: [
-            // ── Top bar ───────────────────────────────────────────────
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 20),
-              child: Row(
-                children: [
-                  _Logo(),
-                  const Spacer(),
-                  const Text(
-                    'Fetching Data',
-                    style: TextStyle(
-                      color: AppTheme.textPrimary,
-                      fontSize: 20,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const Spacer(),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Text(
-                        DateFormat('hh:mm a').format(_now),
-                        style: const TextStyle(
-                          color: AppTheme.textPrimary,
-                          fontSize: 26,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      Text(
-                        DateFormat('EEE\ndd MMM').format(_now),
-                        style: const TextStyle(
-                          color: AppTheme.textSecondary,
-                          fontSize: 12,
-                        ),
-                        textAlign: TextAlign.right,
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-
-            // ── Single card ───────────────────────────────────────────
-            Expanded(
-              child: Center(
-                child: _ScanCard(
-                  label: 'Live TV',
-                  icon: Icons.tv_outlined,
-                  isLoading: true,
-                  subtitle: subtitle,
-                ),
-              ),
-            ),
-
-            // ── Status text ───────────────────────────────────────────
-            Padding(
-              padding: const EdgeInsets.fromLTRB(32, 0, 32, 28),
-              child: Text(
-                widget.hasOldCache
-                    ? 'Refreshing Live TV ...'
-                    : 'Fetching Live TV channels for the first time...',
-                style: const TextStyle(
-                  color: AppTheme.textSecondary,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500,
-                ),
-                textAlign: TextAlign.center,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  static String _ago(DateTime dt) {
-    final d = DateTime.now().difference(dt);
-    if (d.inMinutes < 60) return '${d.inMinutes}m ago';
-    if (d.inHours < 24) return '${d.inHours}h ago';
-    return '${d.inDays} days ago';
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// SCAN CARD — matches SyncScreen card style (reusable for Movies/Series too)
-// ─────────────────────────────────────────────────────────────────────────────
-class _ScanCard extends StatelessWidget {
-  final String label;
-  final IconData icon;
-  final bool isLoading;
-  final String? subtitle;
-
-  const _ScanCard({
-    required this.label,
-    required this.icon,
-    this.isLoading = false,
-    this.subtitle,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 280, minWidth: 160),
-      child: AspectRatio(
-        aspectRatio: 0.78,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 300),
-          decoration: BoxDecoration(
-            color: isLoading
-                ? AppTheme.surface
-                : AppTheme.surface.withValues(alpha: 0.5),
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(
-              color: isLoading
-                  ? AppTheme.primary.withValues(alpha: 0.3)
-                  : AppTheme.divider,
-              width: isLoading ? 1.5 : 1,
-            ),
-            boxShadow: isLoading
-                ? [
-                    BoxShadow(
-                      color: AppTheme.primary.withValues(alpha: 0.08),
-                      blurRadius: 24,
-                      spreadRadius: 2,
-                    ),
-                  ]
-                : null,
-          ),
-          child: LayoutBuilder(
-            builder: (_, constraints) {
-              final ringSize = (constraints.maxWidth * 0.48).clamp(60.0, 110.0);
-              final iconSize = (ringSize * 0.42).clamp(24.0, 46.0);
-              final spinSize = ringSize + 14;
-              return Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const Spacer(),
-                  SizedBox(
-                    width: spinSize,
-                    height: spinSize,
-                    child: Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        Container(
-                          width: ringSize,
-                          height: ringSize,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: AppTheme.surfaceVariant,
-                            border: Border.all(
-                              color: AppTheme.divider,
-                              width: 2,
-                            ),
-                          ),
-                          child: Icon(
-                            icon,
-                            size: iconSize,
-                            color: isLoading
-                                ? AppTheme.textPrimary
-                                : AppTheme.textMuted,
-                          ),
-                        ),
-                        if (isLoading)
-                          SizedBox(
-                            width: spinSize,
-                            height: spinSize,
-                            child: const CircularProgressIndicator(
-                              strokeWidth: 3.5,
-                              strokeCap: StrokeCap.round,
-                              valueColor: AlwaysStoppedAnimation<Color>(
-                                AppTheme.primary,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                  const Spacer(),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    child: Text(
-                      label,
-                      textAlign: TextAlign.center,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: isLoading
-                            ? AppTheme.textPrimary
-                            : AppTheme.textMuted,
-                        fontSize: 14,
-                        fontWeight: isLoading
-                            ? FontWeight.w700
-                            : FontWeight.w400,
-                      ),
-                    ),
-                  ),
-                  if (subtitle != null) ...[
-                    const SizedBox(height: 4),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      child: Text(
-                        subtitle!,
-                        textAlign: TextAlign.center,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: AppTheme.textMuted,
-                          fontSize: 11,
-                        ),
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 16),
-                ],
-              );
-            },
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// LOGO
-// ─────────────────────────────────────────────────────────────────────────────
-class _Logo extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        SizedBox(
-          width: 40,
-          height: 40,
-          child: Image.asset('assets/images/logo.png', fit: BoxFit.contain),
-        ),
-        const SizedBox(width: 8),
-        const Text(
-          'Lunar IPTV Player',
-          style: TextStyle(
-            color: AppTheme.textPrimary,
-            fontSize: 15,
-            fontWeight: FontWeight.w800,
-            letterSpacing: 1.5,
-          ),
-        ),
-      ],
-    );
-  }
-}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // CHANNEL INPUT OVERLAY
@@ -1656,5 +1438,92 @@ extension _IterableExt<T> on Iterable<T> {
       if (test(e)) return e;
     }
     return null;
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PLAYER FRAME — maximize / minimize zoom
+// ─────────────────────────────────────────────────────────────────────────────
+/// Places the inline player in its preview box, or full screen when
+/// [maximized]. The zoom between the two is a transform only: the player is
+/// laid out once at full size and scaled from the preview box, so no frame
+/// of the animation re-lays out the player (animating its size did, and
+/// stuttered on TV boxes). The child keeps one place in the tree, so the
+/// video never reloads.
+class _PlayerFrame extends StatefulWidget {
+  final bool maximized;
+  final Rect miniRect;
+  final Size fullSize;
+  final Widget child;
+
+  const _PlayerFrame({
+    required this.maximized,
+    required this.miniRect,
+    required this.fullSize,
+    required this.child,
+  });
+
+  @override
+  State<_PlayerFrame> createState() => _PlayerFrameState();
+}
+
+class _PlayerFrameState extends State<_PlayerFrame>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl =
+      AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 300),
+        value: widget.maximized ? 1 : 0,
+      )..addStatusListener((s) {
+        // Back to the small box once the zoom-out has finished.
+        if (s == AnimationStatus.dismissed && mounted) setState(() {});
+      });
+
+  @override
+  void didUpdateWidget(_PlayerFrame old) {
+    super.didUpdateWidget(old);
+    if (old.maximized != widget.maximized) {
+      widget.maximized ? _ctrl.forward() : _ctrl.reverse();
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final mini = widget.miniRect;
+    final full = widget.fullSize;
+    // Full-size layout while maximized and during the zoom; the preview
+    // box only at rest.
+    final atRestSmall = !widget.maximized && _ctrl.isDismissed;
+    final rect = atRestSmall ? mini : Offset.zero & full;
+    return Positioned.fromRect(
+      rect: rect,
+      child: AnimatedBuilder(
+        animation: _ctrl,
+        child: widget.child,
+        builder: (context, child) {
+          var m = Matrix4.identity();
+          if (!atRestSmall && _ctrl.value < 1 && full.width > 0) {
+            final t = Curves.easeInOutCubic.transform(_ctrl.value);
+            final sx = lerpDouble(mini.width / full.width, 1, t)!;
+            final sy = lerpDouble(mini.height / full.height, 1, t)!;
+            m = Matrix4.identity()
+              ..translateByDouble(
+                lerpDouble(mini.left, 0, t)!,
+                lerpDouble(mini.top, 0, t)!,
+                0,
+                1,
+              )
+              ..scaleByDouble(sx, sy, 1, 1);
+          }
+          return Transform(transform: m, child: child);
+        },
+      ),
+    );
   }
 }

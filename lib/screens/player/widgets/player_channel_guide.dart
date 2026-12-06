@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import '../../../services/app_cache_manager.dart';
 import 'package:flutter/services.dart';
@@ -39,9 +40,16 @@ class _PlayerChannelGuideState extends ConsumerState<PlayerChannelGuide>
   final _focusNode = FocusNode(debugLabel: 'channelGuide');
   int _focusedIndex = -1;
 
-  /// The guide closes itself after this long without any key press.
+  /// The guide closes itself after this long without any activity: a key
+  /// press anywhere (also on the player's top bar), or the mouse, wheel or
+  /// a finger on the guide.
   static const Duration _kIdleTimeout = Duration(seconds: 5);
   Timer? _idleTimer;
+
+  bool _onAnyKey(KeyEvent _) {
+    _bumpIdle();
+    return false; // only watching: the key still goes where it was going
+  }
 
   void _bumpIdle() {
     _idleTimer?.cancel();
@@ -94,6 +102,7 @@ class _PlayerChannelGuideState extends ConsumerState<PlayerChannelGuide>
       _initFocus();
     });
     _bumpIdle();
+    HardwareKeyboard.instance.addHandler(_onAnyKey);
     _tick = Timer.periodic(const Duration(seconds: 20), (_) {
       if (mounted) setState(() {});
     });
@@ -101,6 +110,7 @@ class _PlayerChannelGuideState extends ConsumerState<PlayerChannelGuide>
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onAnyKey);
     _idleTimer?.cancel();
     _epgTimer?.cancel();
     _tick?.cancel();
@@ -142,6 +152,21 @@ class _PlayerChannelGuideState extends ConsumerState<PlayerChannelGuide>
       } else {
         _scrollCtrl.jumpTo(target);
       }
+    });
+  }
+
+  void _onWheel(PointerSignalEvent e) {
+    if (e is! PointerScrollEvent) return;
+    final d = e.scrollDelta.dy.abs() > e.scrollDelta.dx.abs()
+        ? e.scrollDelta.dy
+        : e.scrollDelta.dx;
+    if (d == 0) return;
+    GestureBinding.instance.pointerSignalResolver.register(e, (_) {
+      if (!_scrollCtrl.hasClients) return;
+      final pos = _scrollCtrl.position;
+      _scrollCtrl.jumpTo(
+        (pos.pixels + d).clamp(pos.minScrollExtent, pos.maxScrollExtent),
+      );
     });
   }
 
@@ -239,87 +264,105 @@ class _PlayerChannelGuideState extends ConsumerState<PlayerChannelGuide>
           }
           return KeyEventResult.ignored;
         },
-        child: Container(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                Colors.transparent,
-                Colors.black.withValues(alpha: 0.96),
-              ],
-              stops: const [0.0, 0.25],
+        child: Listener(
+          // Mouse, wheel and touch on the guide count as activity too.
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: (_) => _bumpIdle(),
+          onPointerMove: (_) => _bumpIdle(),
+          onPointerHover: (_) => _bumpIdle(),
+          onPointerSignal: (_) => _bumpIdle(),
+          onPointerPanZoomUpdate: (_) => _bumpIdle(),
+          child: Container(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Colors.transparent,
+                  Colors.black.withValues(alpha: 0.96),
+                ],
+                stops: const [0.0, 0.25],
+              ),
             ),
-          ),
-          child: SafeArea(
-            top: false,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // ── Now / Next for the focused channel ─────────────────
-                if (infoCh != null)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(
-                      _stripPad,
-                      16,
-                      _stripPad,
-                      0,
-                    ),
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 820),
-                      child: _NowNextPanel(
-                        key: ValueKey(infoCh.streamId),
-                        playing: infoCh.streamId == channel?.streamId,
-                        loaded: epgCache.containsKey(infoCh.streamId),
-                        now: now,
-                        current: current,
-                        next: next,
-                        later: later,
+            child: SafeArea(
+              top: false,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // ── Now / Next for the focused channel ─────────────────
+                  if (infoCh != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        _stripPad,
+                        16,
+                        _stripPad,
+                        0,
+                      ),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 820),
+                        child: _NowNextPanel(
+                          key: ValueKey(infoCh.streamId),
+                          playing: infoCh.streamId == channel?.streamId,
+                          loaded: epgCache.containsKey(infoCh.streamId),
+                          now: now,
+                          current: current,
+                          next: next,
+                          later: later,
+                        ),
                       ),
                     ),
+
+                  const SizedBox(height: 14),
+
+                  // ── Channel strip ──────────────────────────────────────
+                  SizedBox(
+                    height: 88,
+                    child: channels.isEmpty
+                        ? const Center(
+                            child: Text(
+                              'No channels',
+                              style: TextStyle(color: Colors.white38),
+                            ),
+                          )
+                        : Listener(
+                            // A mouse wheel scrolls up/down; the strip runs
+                            // sideways, so turn the wheel into sideways
+                            // scrolling (Flutter only does that with Shift).
+                            onPointerSignal: _onWheel,
+                            child: ListView.builder(
+                              controller: _scrollCtrl,
+                              scrollDirection: Axis.horizontal,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: _stripPad,
+                              ),
+                              itemCount: channels.length,
+                              itemExtent: _itemW + _itemGap,
+                              itemBuilder: (_, i) {
+                                final ch = channels[i];
+                                final isActive =
+                                    channel?.streamId == ch.streamId;
+                                final isFoc = _focusedIndex == i;
+                                return Padding(
+                                  padding: const EdgeInsets.only(
+                                    right: _itemGap,
+                                  ),
+                                  child: _ChannelItem(
+                                    channel: ch,
+                                    isCurrent: isActive,
+                                    isFocused: isFoc,
+                                    width: _itemW,
+                                    onTap: () => _selectChannel(i, ch),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
                   ),
 
-                const SizedBox(height: 14),
-
-                // ── Channel strip ──────────────────────────────────────
-                SizedBox(
-                  height: 88,
-                  child: channels.isEmpty
-                      ? const Center(
-                          child: Text(
-                            'No channels',
-                            style: TextStyle(color: Colors.white38),
-                          ),
-                        )
-                      : ListView.builder(
-                          controller: _scrollCtrl,
-                          scrollDirection: Axis.horizontal,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: _stripPad,
-                          ),
-                          itemCount: channels.length,
-                          itemExtent: _itemW + _itemGap,
-                          itemBuilder: (_, i) {
-                            final ch = channels[i];
-                            final isActive = channel?.streamId == ch.streamId;
-                            final isFoc = _focusedIndex == i;
-                            return Padding(
-                              padding: const EdgeInsets.only(right: _itemGap),
-                              child: _ChannelItem(
-                                channel: ch,
-                                isCurrent: isActive,
-                                isFocused: isFoc,
-                                width: _itemW,
-                                onTap: () => _selectChannel(i, ch),
-                              ),
-                            );
-                          },
-                        ),
-                ),
-
-                const SizedBox(height: 6),
-              ],
+                  const SizedBox(height: 6),
+                ],
+              ),
             ),
           ),
         ),
@@ -684,8 +727,11 @@ class _ChannelItemState extends State<_ChannelItem> {
                   height: 36,
                   child: widget.channel.streamIcon?.isNotEmpty == true
                       ? CachedNetworkImage(
-                          imageUrl: StreamProxyService.resolveImage(widget.channel.streamIcon!),
-                          imageRenderMethodForWeb: StreamProxyService.imageMethod,
+                          imageUrl: StreamProxyService.resolveImage(
+                            widget.channel.streamIcon!,
+                          ),
+                          imageRenderMethodForWeb:
+                              StreamProxyService.imageMethod,
                           cacheManager: AppCacheManager.instance,
                           fit: BoxFit.contain,
                           memCacheWidth: 110,

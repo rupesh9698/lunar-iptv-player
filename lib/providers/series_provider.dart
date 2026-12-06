@@ -6,6 +6,7 @@ import '../core/constants/app_constants.dart';
 import '../models/xtream_models.dart';
 import '../providers/app_providers.dart';
 import '../services/storage_service.dart';
+import '../core/utils/fuzzy_search.dart';
 
 class _SeriesSortMsg {
   final List<Series> list;
@@ -36,9 +37,7 @@ List<Series> _seriesSortIsolate(_SeriesSortMsg msg) {
 
   switch (filter) {
     case SeriesFilter.favorites:
-      filtered = msg.list
-          .where((s) => favs.contains(s.seriesId))
-          .toList();
+      filtered = msg.list.where((s) => favs.contains(s.seriesId)).toList();
     case SeriesFilter.recent:
       final map = {for (final s in msg.list) s.seriesId: s};
       filtered = msg.recentIds
@@ -58,20 +57,30 @@ List<Series> _seriesSortIsolate(_SeriesSortMsg msg) {
       if (msg.query.isEmpty) {
         filtered = List.from(msg.list);
       } else {
-        final scored =
-            msg.list
-                .where((s) => s.name.toLowerCase().contains(msg.query))
-                .map((s) => (series: s, score: msg.scores[s.seriesId] ?? 0.5))
-                .toList()
-              ..sort((a, b) => b.score.compareTo(a.score));
-        return scored.map((e) => e.series).toList();
+        // Exact matches first (ranked by what you open most, as before),
+        // then close spellings for typos.
+        final fq = FuzzyQuery(msg.query);
+        final exact = <({Series series, double score})>[];
+        final close = <({Series series, double score})>[];
+        for (final s in msg.list) {
+          final m = fq.score(s.name);
+          if (m >= 3) {
+            exact.add((series: s, score: msg.scores[s.seriesId] ?? 0.5));
+          } else if (m > 0) {
+            close.add((series: s, score: m));
+          }
+        }
+        exact.sort((a, b) => b.score.compareTo(a.score));
+        close.sort((a, b) => b.score.compareTo(a.score));
+        return [
+          for (final e in exact) e.series,
+          for (final e in close) e.series,
+        ];
       }
   }
 
   if (filter != SeriesFilter.all && msg.query.isNotEmpty) {
-    filtered = filtered
-        .where((s) => s.name.toLowerCase().contains(msg.query))
-        .toList();
+    filtered = FuzzyQuery(msg.query).filter(filtered, (s) => s.name);
   }
 
   if (filter == SeriesFilter.all || filter == SeriesFilter.favorites) {
@@ -150,15 +159,15 @@ final sortedSeriesListProvider = FutureProvider<List<Series>>((ref) async {
   // Heavy filter/sort in a background isolate; no item cap any more.
   return compute(
     _seriesSortIsolate,
-      _SeriesSortMsg(
-        list: allList,
-        filterIndex: filter.index,
-        sortIndex: sort.index,
-        query: query,
-        favIds: favIds,
-        recentIds: recentIds,
-        scores: scores,
-      ),
+    _SeriesSortMsg(
+      list: allList,
+      filterIndex: filter.index,
+      sortIndex: sort.index,
+      query: query,
+      favIds: favIds,
+      recentIds: recentIds,
+      scores: scores,
+    ),
   );
 });
 

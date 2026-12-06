@@ -9,6 +9,7 @@ import '../providers/app_providers.dart';
 import '../services/cache_service.dart';
 import '../services/storage_service.dart';
 import '../services/xmltv_epg_service.dart';
+import '../core/utils/fuzzy_search.dart';
 
 // ── Show Channel Number ───────────────────────────────────────────────────────
 final showChannelNumberProvider =
@@ -150,6 +151,47 @@ class EpgCacheNotifier extends StateNotifier<Map<String, List<EpgListing>>> {
       for (final s in streams)
         XmltvChannelRef(s.streamId, s.name, s.epgChannelId),
     ];
+  }
+
+  /// Sync screens' Guide step: brings the Enhanced TV Guide (XMLTV) up to
+  /// date. [force] re-downloads it; otherwise it only downloads when it is
+  /// missing or older than [XmltvEpgService.refreshEvery]. Waits at most
+  /// [wait]: a slower download carries on in the background.
+  /// `enabled` is false when the Enhanced TV Guide is switched off (the
+  /// provider's guide then loads channel by channel, as you browse).
+  Future<({bool enabled, bool finished, int matched, bool failed})>
+  syncExternalGuide({
+    bool force = false,
+    Duration wait = const Duration(seconds: 45),
+  }) async {
+    final svc = XmltvEpgService.instance;
+    final playlist = _ref.read(activePlaylistProvider);
+    if (!svc.enabled || svc.sources.isEmpty || playlist == null) {
+      return (enabled: false, finished: true, matched: 0, failed: false);
+    }
+    var finished = true;
+    try {
+      if (!force) {
+        // Reads the saved guide; starts a download when it is missing/old.
+        await svc
+            .index(playlistId: playlist.id, channels: _xmltvChannels)
+            .timeout(wait, onTimeout: () => null);
+      }
+      // Nothing usable yet, a download running, or asked to: wait for it
+      // (refresh joins a running download rather than starting another).
+      if (force || svc.current == null || svc.isRefreshing) {
+        await svc
+            .refresh(playlistId: playlist.id, channels: _xmltvChannels)
+            .timeout(wait, onTimeout: () => finished = false);
+      }
+    } catch (_) {}
+    final idx = svc.current;
+    return (
+      enabled: true,
+      finished: finished,
+      matched: idx?.matchedStreams ?? 0,
+      failed: finished && idx == null,
+    );
   }
 
   /// Settings → "Update guide now": re-download the external guide.
@@ -308,7 +350,8 @@ final filteredLiveStreamsProvider = Provider<AsyncValue<List<LiveStream>>>((
   List<LiveStream> search(List<LiveStream> list) {
     final blocked = applyBlock(list);
     if (query.isEmpty) return blocked;
-    return blocked.where((s) => s.name.toLowerCase().contains(query)).toList();
+    // Exact matches first, then close spellings (typos).
+    return FuzzyQuery(query).filter(blocked, (s) => s.name);
   }
 
   switch (filter) {
